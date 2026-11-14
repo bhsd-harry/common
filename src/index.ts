@@ -18,6 +18,12 @@ export type RegexGetter<T = string> = (s: T) => RegExp;
 
 export const wmf = 'wiktionary|wiki(?:pedia|books|news|quote|source|versity|voyage)';
 
+export const Destroyed = Object.freeze({
+	destroy() {
+		//
+	},
+});
+
 /**
  * PHP的`rawurldecode`函数的JavaScript实现
  * @param str 要解码的字符串

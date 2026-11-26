@@ -1,7 +1,8 @@
-import config, {browser, browserES10, getOxlintConfig} from '@bhsd/code-standard';
+import config, {browser, browserES10, reDoS, getOxlintConfig} from '@bhsd/code-standard';
 
 const oxlintConfig = getOxlintConfig([
 	...config,
+	...reDoS,
 	browser,
 	{
 		ignores: ['test/**/*.json'],

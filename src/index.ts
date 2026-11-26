@@ -18,7 +18,7 @@ export type RegexGetter<T = string> = (s: T) => RegExp;
 
 export const wmf = 'wiktionary|wiki(?:pedia|books|news|quote|source|versity|voyage)';
 
-export const Destroyed = Object.freeze({
+export const Destroyed = /* #__PURE__ */ Object.freeze({
 	destroy() {
 		//
 	},

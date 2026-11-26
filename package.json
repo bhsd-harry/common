@@ -35,13 +35,13 @@
 		}
 	},
 	"devDependencies": {
-		"@bhsd/code-standard": "^5.1.0",
-		"@bhsd/test-util": "^3.3.1",
-		"@oxlint/migrate": "^1.92.0",
+		"@bhsd/code-standard": "^5.2.1",
+		"@bhsd/test-util": "^3.4.0",
+		"@oxlint/migrate": "^1.95.0",
 		"@types/culori": "^4.0.1",
 		"culori": "^4.0.2",
-		"eslint": "^10.15.0",
-		"oxlint": "^1.92.0",
+		"eslint": "^10.16.0",
+		"oxlint": "^1.95.0",
 		"typescript": "^6.0.3"
 	},
 	"engines": {

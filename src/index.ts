@@ -1,7 +1,8 @@
 import {json_parse, jsonc_parse} from './json_parse.js';
-import type {JsonSyntaxError, ExtendedJsonSyntaxError} from './json_parse';
+import type {JsonSyntaxError, ExtendedJsonSyntaxError, QuickFix} from './json_parse.js';
+export type {QuickFix};
 
-declare interface JsonError {
+export interface JsonError {
 	severity: 'error' | 'warning';
 	message: string;
 	line: number;
@@ -10,6 +11,7 @@ declare interface JsonError {
 	endColumn?: number;
 	from: number;
 	to?: number;
+	suggestions?: QuickFix[];
 	/** @deprecated */
 	position: number;
 }

@@ -3,12 +3,17 @@ import path from 'path';
 import assert from 'assert';
 import {describe, it} from '@bhsd/test-util/mocha';
 import {lintJSON, lintJSONNative, lintJSONC} from '../../dist/index.js';
+import type {QuickFix, JsonError} from '../../dist/index.js';
 
 const offsetMsg = new Set(['Bad escaped character', 'Bad control character']);
 
-const isValid = (data: string, jsonc = false): void => {
+const isValid = (data: string, jsonc = false, emptyKey?: boolean): void => {
 	assert.strictEqual(typeof jsonc, 'boolean');
-	assert.strictEqual((jsonc ? lintJSONC : lintJSON)(data).length, 0, data);
+	let result = (jsonc ? lintJSONC : lintJSON)(data);
+	if (emptyKey) {
+		result = result.filter(({message}) => message !== 'Empty key');
+	}
+	assert.strictEqual(result.length, 0, data);
 };
 
 const match = (data: string, from: number, line: number, column: number): void => {
@@ -64,11 +69,52 @@ const isInvalid = (data: string, s = 'error', jsonc = false, n = 1): void => {
 	match(data, to, endLine, endColumn);
 };
 
+const hasSuggestions = (
+	data: string,
+	suggestion: QuickFix | QuickFix[],
+	s: JsonError['severity'] = 'error',
+	jsonc?: boolean,
+): void => {
+	const result = (jsonc ? lintJSONC : lintJSON)(data),
+		{severity, suggestions, message, from, to, line, column, endLine, endColumn} = result[0]!;
+	assert.strictEqual(result.length, 1, data);
+	assert.strictEqual(severity, s, data);
+	assert.deepStrictEqual(suggestions, Array.isArray(suggestion) ? suggestion : [suggestion], data);
+	if (!jsonc && s === 'error') {
+		const [e] = lintJSONNative(data);
+		assert.ok(e, data);
+		if (e.from === 0 && e.to === undefined) {
+			return;
+		}
+		let offset = 0;
+		switch (message) {
+			case 'Bad escaped character':
+				offset = 1;
+				// fall through
+			case 'Trailing comma in object':
+			case 'Bad unicode escape':
+				assert.strictEqual(e.from + offset, to, data);
+				assert.strictEqual(e.line, endLine, data);
+				assert.strictEqual(e.column + offset, endColumn, data);
+				break;
+			default:
+				assert.strictEqual(e.from, from, data);
+				assert.strictEqual(e.line, line, data);
+				assert.strictEqual(e.column, column, data);
+				if (e.to !== undefined) {
+					assert.strictEqual(e.to, to, data);
+					assert.strictEqual(e.endLine, endLine, data);
+					assert.strictEqual(e.endColumn, endColumn, data);
+				}
+		}
+	}
+};
+
 describe('JSON Lint', () => {
 	for (const file of fs.globSync('test/passes/*.json')) {
 		it(path.basename(file), () => {
 			const data = fs.readFileSync(file, 'utf8');
-			isValid(data);
+			isValid(data, false, true);
 		});
 	}
 
@@ -85,7 +131,7 @@ describe('JSON Lint', () => {
 		isInvalid('{"Illegal expression": 1 + 2}', 'Expected "," or "}" instead of "+"');
 		isInvalid('{"Illegal invocation": alert()}', 'Unexpected "a"');
 		isInvalid('{"Numbers cannot have leading zeroes": 013}', 'Bad number');
-		isInvalid('{"Numbers cannot be hex": 0x14}', 'Expected "," or "}" instead of "x"');
+		isInvalid('{"Numbers cannot be hex": 0x14}', 'Hexadecimal number');
 		isInvalid(String.raw`["Illegal backslash escape: \x15"]`, 'Bad escaped character');
 		isInvalid(String.raw`[\naked]`, String.raw`Unexpected "\\"`);
 		isInvalid(String.raw`["Illegal backslash escape: \017"]`, 'Bad escaped character');
@@ -107,7 +153,7 @@ break"]`,
 		isInvalid('[0e]', 'Bad number');
 		isInvalid('[0e+]', 'Bad number');
 		isInvalid('[0e+-1]', 'Bad number');
-		isInvalid('{"Comma instead if closing brace": true,', `Expected '"'`);
+		isInvalid('{"Comma instead if closing brace": true,', 'Unterminated object');
 		isInvalid('["mismatch"}', 'Expected "," or "]" instead of "}"');
 		isInvalid('{"extra brace": 1}}', 'Syntax error');
 	});
@@ -135,7 +181,7 @@ describe('vscode-json-languageservice for JSON', () => {
 		isValid('{"key": "value"}');
 		isValid('{"key1": true, "key2": 3, "key3": [null], "key4": { "nested": {}}}');
 		isValid('{"constructor": true }');
-		isInvalid('{', `Expected '"'`);
+		isInvalid('{', 'Unterminated object');
 		isInvalid('{3:3}', `Expected '"' instead of "3"`);
 		isInvalid("{'key': 3}", `Expected '"' instead of "'"`);
 		isInvalid('{"key" 3}', 'Expected ":" instead of "3"');
@@ -185,8 +231,8 @@ describe('vscode-json-languageservice for JSON', () => {
 	it('Comments', () => {
 		isInvalid('/*d*/ { } /*e*/', 'Unexpected "/"');
 		isInvalid('/*d { }', 'Unexpected "/"');
-		isInvalid('{ "//": "comment1", "//": "comment2" }', 'warning');
-		isInvalid('{ "regularKey": "value1", "regularKey": "value2" }', 'warning');
+		isInvalid('{ "//": "comment1", "//": "comment2" }', 'warning', false, 2);
+		isInvalid('{ "regularKey": "value1", "regularKey": "value2" }', 'warning', false, 2);
 	});
 
 	it('Simple AST', () => {
@@ -229,9 +275,9 @@ describe('vscode-json-languageservice for JSON', () => {
 	});
 
 	it('Duplicate keys', () => {
-		isInvalid('{"a": 1, "a": 2}', 'warning');
-		isInvalid('{"a": { "a": 2, "a": 3}}', 'warning');
-		isInvalid('[{ "a": 2, "a": 3, "a": 7}]', 'warning', false, 2);
+		isInvalid('{"a": 1, "a": 2}', 'warning', false, 2);
+		isInvalid('{"a": { "a": 2, "a": 3}}', 'warning', false, 2);
+		isInvalid('[{ "a": 2, "a": 3, "a": 7}]', 'warning', false, 3);
 	});
 
 	it('Strings with spaces', () => {
@@ -270,7 +316,7 @@ describe('vscode-json-languageservice for JSONC', () => {
 	});
 
 	it('Objects', () => {
-		isInvalid('{', `Expected '"'`, true);
+		isInvalid('{', 'Unterminated object', true);
 		isInvalid('{3:3}', `Expected '"' instead of "3"`, true);
 		isInvalid("{'key': 3}", `Expected '"' instead of "'"`, true);
 		isInvalid('{"key" 3}', 'Expected ":" instead of "3"', true);
@@ -312,9 +358,9 @@ describe('vscode-json-languageservice for JSONC', () => {
 
 	it('Comments', () => {
 		isValid('/*d*/ { } /*e*/', true);
-		isInvalid('/*d { }', 'warning', true);
-		isInvalid('{ "//": "comment1", "//": "comment2" }', 'warning');
-		isInvalid('{ "regularKey": "value1", "regularKey": "value2" }', 'warning', true);
+		isInvalid('/*d { }', 'Unterminated block comment', true);
+		isInvalid('{ "//": "comment1", "//": "comment2" }', 'warning', false, 2);
+		isInvalid('{ "regularKey": "value1", "regularKey": "value2" }', 'warning', true, 2);
 	});
 
 	it('Expand errors to entire tokens', () => {
@@ -334,9 +380,9 @@ describe('vscode-json-languageservice for JSONC', () => {
 	});
 
 	it('Duplicate keys', () => {
-		isInvalid('{"a": 1, "a": 2}', 'warning', true);
-		isInvalid('{"a": { "a": 2, "a": 3}}', 'warning', true);
-		isInvalid('[{ "a": 2, "a": 3, "a": 7}]', 'warning', true, 2);
+		isInvalid('{"a": 1, "a": 2}', 'warning', true, 2);
+		isInvalid('{"a": { "a": 2, "a": 3}}', 'warning', true, 2);
+		isInvalid('[{ "a": 2, "a": 3, "a": 7}]', 'warning', true, 3);
 	});
 
 	it('parse with comments', () => {
@@ -388,7 +434,7 @@ describe('jsonc-parser', () => {
 		isValid('{ "hello": [], "world": {} }', true);
 		isValid('{ "hello": { "again": { "inside": 5 }, "world": 1 }}', true);
 		isValid('{ "foo": /*hello*/true }', true);
-		isValid('{ "": true }', true);
+		isInvalid('{ "": true }', 'warning');
 	});
 
 	it('parse: arrays', () => {
@@ -436,5 +482,790 @@ describe('jsonc-parser', () => {
 		isValid('{ "hello": [], }', true);
 		isValid('{ "hello": [], "world": {}, }', true);
 		isValid('[ 1, 2, ]', true);
+	});
+});
+
+describe('quick fix', () => {
+	it('leading zeros', () => {
+		hasSuggestions('001', {
+			range: [0, 2],
+			text: '',
+			desc: 'Trim leading 0',
+		});
+		hasSuggestions('000', {
+			range: [0, 2],
+			text: '',
+			desc: 'Trim leading 0',
+		});
+		hasSuggestions('-001', {
+			range: [1, 3],
+			text: '',
+			desc: 'Trim leading 0',
+		});
+		hasSuggestions('-000.', {
+			range: [1, 3],
+			text: '',
+			desc: 'Trim leading 0',
+		});
+	});
+	it('non-decimal number', () => {
+		hasSuggestions('0xA', {
+			range: [0, 3],
+			text: '10',
+			desc: 'Convert to decimal',
+		});
+		hasSuggestions('0xA ', {
+			range: [0, 3],
+			text: '10',
+			desc: 'Convert to decimal',
+		});
+		hasSuggestions('0x1_A', {
+			range: [0, 5],
+			text: '26',
+			desc: 'Convert to decimal',
+		});
+		hasSuggestions('-0Xa', {
+			range: [1, 4],
+			text: '10',
+			desc: 'Convert to decimal',
+		});
+		hasSuggestions('-0Xa ', {
+			range: [1, 4],
+			text: '10',
+			desc: 'Convert to decimal',
+		});
+		hasSuggestions('-0x1_A', {
+			range: [1, 6],
+			text: '26',
+			desc: 'Convert to decimal',
+		});
+		hasSuggestions('0b11', {
+			range: [0, 4],
+			text: '3',
+			desc: 'Convert to decimal',
+		});
+		hasSuggestions('0b11 ', {
+			range: [0, 4],
+			text: '3',
+			desc: 'Convert to decimal',
+		});
+		hasSuggestions('0b1_1', {
+			range: [0, 5],
+			text: '3',
+			desc: 'Convert to decimal',
+		});
+		hasSuggestions('-0B11', {
+			range: [1, 5],
+			text: '3',
+			desc: 'Convert to decimal',
+		});
+		hasSuggestions('-0B11 ', {
+			range: [1, 5],
+			text: '3',
+			desc: 'Convert to decimal',
+		});
+		hasSuggestions('-0b1_1', {
+			range: [1, 6],
+			text: '3',
+			desc: 'Convert to decimal',
+		});
+		hasSuggestions('0o11', {
+			range: [0, 4],
+			text: '9',
+			desc: 'Convert to decimal',
+		});
+		hasSuggestions('0o11 ', {
+			range: [0, 4],
+			text: '9',
+			desc: 'Convert to decimal',
+		});
+		hasSuggestions('0o1_1', {
+			range: [0, 5],
+			text: '9',
+			desc: 'Convert to decimal',
+		});
+		hasSuggestions('-0O11', {
+			range: [1, 5],
+			text: '9',
+			desc: 'Convert to decimal',
+		});
+		hasSuggestions('-0O11 ', {
+			range: [1, 5],
+			text: '9',
+			desc: 'Convert to decimal',
+		});
+		hasSuggestions('-0o1_1', {
+			range: [1, 6],
+			text: '9',
+			desc: 'Convert to decimal',
+		});
+		hasSuggestions('0x20000000000001', {
+			range: [0, 16],
+			text: '"0x20000000000001"',
+			desc: 'Convert to string',
+		});
+		hasSuggestions('-0x20000000000001', {
+			range: [0, 17],
+			text: '"-0x20000000000001"',
+			desc: 'Convert to string',
+		});
+		hasSuggestions('0x ', []);
+		hasSuggestions('0B ', []);
+		hasSuggestions('0o ', []);
+		hasSuggestions('0b12', []);
+		hasSuggestions('0O18', []);
+	});
+	it('leading decimal point', () => {
+		hasSuggestions('-.1', {
+			range: [1, 1],
+			text: '0',
+			desc: 'Prepend 0',
+		});
+		hasSuggestions('.1', {
+			range: [0, 0],
+			text: '0',
+			desc: 'Prepend 0',
+		});
+	});
+	it('plus sign', () => {
+		hasSuggestions('+1', {
+			range: [0, 1],
+			text: '',
+			desc: 'Remove plus sign',
+		});
+		hasSuggestions('+ 1', {
+			range: [0, 2],
+			text: '',
+			desc: 'Remove plus sign',
+		});
+	});
+	it('space between sign and number', () => {
+		hasSuggestions('- 1', {
+			range: [1, 2],
+			text: '',
+			desc: 'Remove whitespace',
+		});
+	});
+	it('numeric separator', () => {
+		hasSuggestions('1_000_000', {
+			range: [1, 9],
+			text: '000000',
+			desc: 'Remove underscores',
+		});
+		hasSuggestions('-1_000_000', {
+			range: [2, 10],
+			text: '000000',
+			desc: 'Remove underscores',
+		});
+		hasSuggestions('1_000.000_0', {
+			range: [1, 5],
+			text: '000',
+			desc: 'Remove underscores',
+		});
+		hasSuggestions('-1_000.000_0', {
+			range: [2, 6],
+			text: '000',
+			desc: 'Remove underscores',
+		});
+		hasSuggestions('1.000_000_0', {
+			range: [5, 11],
+			text: '0000',
+			desc: 'Remove underscores',
+		});
+		hasSuggestions('-1.000_000_0', {
+			range: [6, 12],
+			text: '0000',
+			desc: 'Remove underscores',
+		});
+		hasSuggestions('1._0', []);
+		hasSuggestions('1e1_0', {
+			range: [3, 5],
+			text: '0',
+			desc: 'Remove underscores',
+		});
+		hasSuggestions('1e+1_0', {
+			range: [4, 6],
+			text: '0',
+			desc: 'Remove underscores',
+		});
+		hasSuggestions('1e-1_0', {
+			range: [4, 6],
+			text: '0',
+			desc: 'Remove underscores',
+		});
+		hasSuggestions('1.1e1_0', {
+			range: [5, 7],
+			text: '0',
+			desc: 'Remove underscores',
+		});
+		hasSuggestions('1.1e+1_0', {
+			range: [6, 8],
+			text: '0',
+			desc: 'Remove underscores',
+		});
+		hasSuggestions('1.1e-1_0', {
+			range: [6, 8],
+			text: '0',
+			desc: 'Remove underscores',
+		});
+		hasSuggestions('1e_1', []);
+	});
+	it('unsafe integer', () => {
+		hasSuggestions('9007199254740992', {
+			range: [0, 16],
+			text: '"9007199254740992"',
+			desc: 'Convert to string',
+		}, 'warning');
+		hasSuggestions('-9007199254740992', {
+			range: [0, 17],
+			text: '"-9007199254740992"',
+			desc: 'Convert to string',
+		}, 'warning');
+	});
+	it('redundant decimal point', () => {
+		hasSuggestions('1.', [
+			{
+				range: [1, 2],
+				text: '',
+				desc: 'Remove decimal point',
+			},
+			{
+				range: [2, 2],
+				text: '0',
+				desc: 'Append 0',
+			},
+		]);
+		hasSuggestions('-1.', [
+			{
+				range: [2, 3],
+				text: '',
+				desc: 'Remove decimal point',
+			},
+			{
+				range: [3, 3],
+				text: '0',
+				desc: 'Append 0',
+			},
+		]);
+	});
+	it('extra sign', () => {
+		hasSuggestions('1e+-1', {
+			range: [2, 3],
+			text: '',
+			desc: 'Remove first sign',
+		});
+		hasSuggestions('-1e-+1', {
+			range: [3, 4],
+			text: '',
+			desc: 'Remove first sign',
+		});
+	});
+	it('numeric overflow', () => {
+		hasSuggestions('1e500', {
+			range: [0, 5],
+			text: '"1e500"',
+			desc: 'Convert to string',
+		}, 'warning');
+		hasSuggestions('-1e500', {
+			range: [0, 6],
+			text: '"-1e500"',
+			desc: 'Convert to string',
+		}, 'warning');
+	});
+	it('bad unicode escape', () => {
+		hasSuggestions(String.raw`"\u1a"`, [
+			{
+				range: [1, 1],
+				text: '\\',
+				desc: 'Escape backslash',
+			},
+			{
+				range: [3, 3],
+				text: '00',
+				desc: 'Pad with 0',
+			},
+		]);
+		hasSuggestions(String.raw`"\u"`, {
+			range: [1, 1],
+			text: '\\',
+			desc: 'Escape backslash',
+		});
+		hasSuggestions(String.raw`"\u{11}"`, [
+			{
+				range: [1, 1],
+				text: '\\',
+				desc: 'Escape backslash',
+			},
+			{
+				range: [1, 7],
+				text: String.raw`\u0011`,
+				desc: 'Convert to unicode',
+			},
+		]);
+		hasSuggestions(String.raw`"\u{1F600}"`, [
+			{
+				range: [1, 1],
+				text: '\\',
+				desc: 'Escape backslash',
+			},
+			{
+				range: [1, 10],
+				text: String.raw`\ud83d\ude00`,
+				desc: 'Convert to unicode',
+			},
+		]);
+	});
+	it('bad escaped character', () => {
+		hasSuggestions(String.raw`"\z"`, {
+			range: [1, 1],
+			text: '\\',
+			desc: 'Escape backslash',
+		});
+		hasSuggestions(String.raw`"\'"`, [
+			{
+				range: [1, 1],
+				text: '\\',
+				desc: 'Escape backslash',
+			},
+			{
+				range: [1, 2],
+				text: '',
+				desc: 'Remove backslash',
+			},
+		]);
+		hasSuggestions(String.raw`"\v"`, [
+			{
+				range: [1, 1],
+				text: '\\',
+				desc: 'Escape backslash',
+			},
+			{
+				range: [2, 3],
+				text: 'u000b',
+				desc: 'Convert to unicode',
+			},
+		]);
+		hasSuggestions(String.raw`"\0"`, [
+			{
+				range: [1, 1],
+				text: '\\',
+				desc: 'Escape backslash',
+			},
+			{
+				range: [1, 3],
+				text: String.raw`\u0000`,
+				desc: 'Convert to unicode',
+			},
+		]);
+		hasSuggestions(String.raw`"\019"`, [
+			{
+				range: [1, 1],
+				text: '\\',
+				desc: 'Escape backslash',
+			},
+			{
+				range: [1, 4],
+				text: String.raw`\u0001`,
+				desc: 'Convert to unicode',
+			},
+		]);
+		hasSuggestions(String.raw`"\077"`, [
+			{
+				range: [1, 1],
+				text: '\\',
+				desc: 'Escape backslash',
+			},
+			{
+				range: [1, 5],
+				text: String.raw`\u003f`,
+				desc: 'Convert to unicode',
+			},
+		]);
+		hasSuggestions(String.raw`"\x0f"`, [
+			{
+				range: [1, 1],
+				text: '\\',
+				desc: 'Escape backslash',
+			},
+			{
+				range: [2, 3],
+				text: 'u00',
+				desc: 'Convert to unicode',
+			},
+		]);
+	});
+	it('control character', () => {
+		hasSuggestions('"a\n', [
+			{
+				range: [2, 3],
+				text: String.raw`\n`,
+				desc: 'Escape control char',
+			},
+			{
+				range: [2, 2],
+				text: '"',
+				desc: 'Close string',
+			},
+		]);
+		hasSuggestions('"a\r\n', [
+			{
+				range: [2, 4],
+				text: String.raw`\r\n`,
+				desc: 'Escape control char',
+			},
+			{
+				range: [2, 2],
+				text: '"',
+				desc: 'Close string',
+			},
+		]);
+		hasSuggestions('"a\r', [
+			{
+				range: [2, 3],
+				text: String.raw`\r`,
+				desc: 'Escape control char',
+			},
+			{
+				range: [2, 3],
+				text: '',
+				desc: 'Remove control char',
+			},
+		]);
+		hasSuggestions('"a\t', {
+			range: [2, 3],
+			text: String.raw`\t`,
+			desc: 'Escape control char',
+		});
+		hasSuggestions('"a\0', [
+			{
+				range: [2, 3],
+				text: String.raw`\u0000`,
+				desc: 'Escape control char',
+			},
+			{
+				range: [2, 3],
+				text: '',
+				desc: 'Remove control char',
+			},
+		]);
+	});
+	it('unquoted key', () => {
+		hasSuggestions(String.raw`{'key\n': 1}`, {
+			range: [1, 8],
+			text: String.raw`"key\n"`,
+			desc: 'Use double quotes',
+		});
+		hasSuggestions(`{'"': 1}`, {
+			range: [1, 4],
+			text: String.raw`"\""`,
+			desc: 'Use double quotes',
+		});
+		hasSuggestions(String.raw`{'\"': 1}`, []);
+		hasSuggestions(String.raw`{'\'': 1}`, []);
+		hasSuggestions("{'key'}", []);
+		hasSuggestions('{key: 1}', {
+			range: [1, 4],
+			text: '"key"',
+			desc: 'Use double quotes',
+		});
+		hasSuggestions('{key}', []);
+	});
+	it('unclosed string', () => {
+		hasSuggestions('"abc', {
+			range: [4, 4],
+			text: '"',
+			desc: 'Close string',
+		});
+	});
+	it('unclosed block comment', () => {
+		hasSuggestions('/* comment', {
+			range: [10, 10],
+			text: '*/',
+			desc: 'Close comment',
+		}, 'error', true);
+	});
+	it('wrong case', () => {
+		hasSuggestions('tRue', {
+			range: [0, 4],
+			text: 'true',
+			desc: 'Use lowercase',
+		});
+		hasSuggestions('falsE', {
+			range: [0, 5],
+			text: 'false',
+			desc: 'Use lowercase',
+		});
+		hasSuggestions('Null', {
+			range: [0, 4],
+			text: 'null',
+			desc: 'Use lowercase',
+		});
+		hasSuggestions('Null$', []);
+	});
+	it('undefined', () => {
+		hasSuggestions('undefined', {
+			range: [0, 9],
+			text: 'null',
+			desc: 'Use null',
+		});
+		hasSuggestions('NaN', {
+			range: [0, 3],
+			text: 'null',
+			desc: 'Use null',
+		});
+		hasSuggestions('Infinity', {
+			range: [0, 8],
+			text: 'null',
+			desc: 'Use null',
+		});
+		hasSuggestions('-Infinity', {
+			range: [0, 9],
+			text: 'null',
+			desc: 'Use null',
+		});
+		hasSuggestions('InfinityValue', []);
+		hasSuggestions('-InfinityValue', []);
+		hasSuggestions('Infinity$', []);
+		hasSuggestions('-Infinity$', []);
+	});
+	it('trailing comma', () => {
+		hasSuggestions('[,]', [
+			{
+				range: [1, 2],
+				text: '',
+				desc: 'Remove comma',
+			},
+			{
+				range: [1, 1],
+				text: 'null',
+				desc: 'Insert null',
+			},
+		], 'warning', true);
+		hasSuggestions('[1,]', {
+			range: [2, 3],
+			text: '',
+			desc: 'Remove comma',
+		});
+		hasSuggestions('[1,,2]', [
+			{
+				range: [3, 4],
+				text: '',
+				desc: 'Remove comma',
+			},
+			{
+				range: [3, 3],
+				text: 'null',
+				desc: 'Insert null',
+			},
+		]);
+		hasSuggestions('{,}', {
+			range: [1, 2],
+			text: '',
+			desc: 'Remove comma',
+		}, 'warning', true);
+		hasSuggestions('{"key":1,}', {
+			range: [8, 9],
+			text: '',
+			desc: 'Remove comma',
+		});
+	});
+	it('missing colon', () => {
+		hasSuggestions('{"key" 1}', {
+			range: [6, 6],
+			text: ':',
+			desc: 'Insert colon',
+		});
+	});
+	it('missing comma', () => {
+		hasSuggestions('[1 []]', {
+			range: [2, 2],
+			text: ',',
+			desc: 'Insert comma',
+		});
+		hasSuggestions('[1 {}]', {
+			range: [2, 2],
+			text: ',',
+			desc: 'Insert comma',
+		});
+		hasSuggestions('[1 ""]', {
+			range: [2, 2],
+			text: ',',
+			desc: 'Insert comma',
+		});
+		hasSuggestions('[1 2]', {
+			range: [2, 2],
+			text: ',',
+			desc: 'Insert comma',
+		});
+		hasSuggestions('[1 -1]', {
+			range: [2, 2],
+			text: ',',
+			desc: 'Insert comma',
+		});
+		hasSuggestions('[1 true]', {
+			range: [2, 2],
+			text: ',',
+			desc: 'Insert comma',
+		});
+		hasSuggestions('[1 false]', {
+			range: [2, 2],
+			text: ',',
+			desc: 'Insert comma',
+		});
+		hasSuggestions('[1 null]', {
+			range: [2, 2],
+			text: ',',
+			desc: 'Insert comma',
+		});
+		hasSuggestions('[1 falsehood]', []);
+		hasSuggestions('[1 false$]', []);
+		hasSuggestions('{"1":1 "2":2}', {
+			range: [6, 6],
+			text: ',',
+			desc: 'Insert comma',
+		});
+	});
+	it('unterminated array', () => {
+		hasSuggestions('[1 ', {
+			range: [3, 3],
+			text: ']',
+			desc: 'Close array',
+		});
+		hasSuggestions('[ ', {
+			range: [2, 2],
+			text: ']',
+			desc: 'Close array',
+		});
+		hasSuggestions('[1, ', {
+			range: [2, 4],
+			text: ']',
+			desc: 'Close array',
+		});
+		hasSuggestions('[1, ', {
+			range: [4, 4],
+			text: ']',
+			desc: 'Close array',
+		}, 'error', true);
+		hasSuggestions('[1 //', {
+			range: [5, 5],
+			text: '\n]',
+			desc: 'Close array',
+		}, 'error', true);
+		hasSuggestions('[1, //', {
+			range: [6, 6],
+			text: '\n]',
+			desc: 'Close array',
+		}, 'error', true);
+		hasSuggestions('[ //', {
+			range: [4, 4],
+			text: '\n]',
+			desc: 'Close array',
+		}, 'error', true);
+	});
+	it('unterminated object', () => {
+		hasSuggestions('{"a": 1 ', {
+			range: [8, 8],
+			text: '}',
+			desc: 'Close object',
+		});
+		hasSuggestions('{ ', {
+			range: [2, 2],
+			text: '}',
+			desc: 'Close object',
+		});
+		hasSuggestions('{"key": "value", ', {
+			range: [15, 17],
+			text: '}',
+			desc: 'Close object',
+		});
+		hasSuggestions('{"key": "value", ', {
+			range: [17, 17],
+			text: '}',
+			desc: 'Close object',
+		}, 'error', true);
+		hasSuggestions('{"a": 1 //', {
+			range: [10, 10],
+			text: '\n}',
+			desc: 'Close object',
+		}, 'error', true);
+		hasSuggestions('{"a": 1, //', {
+			range: [11, 11],
+			text: '\n}',
+			desc: 'Close object',
+		}, 'error', true);
+		hasSuggestions('{ //', {
+			range: [4, 4],
+			text: '\n}',
+			desc: 'Close object',
+		}, 'error', true);
+		hasSuggestions('{"a":', []);
+		hasSuggestions('{"a": //', [], 'error', true);
+	});
+	it('single quotes', () => {
+		hasSuggestions(String.raw`'string\n'`, {
+			range: [0, 10],
+			text: String.raw`"string\n"`,
+			desc: 'Use double quotes',
+		});
+		hasSuggestions(`'"'`, {
+			range: [0, 3],
+			text: String.raw`"\""`,
+			desc: 'Use double quotes',
+		});
+		hasSuggestions(String.raw`'\"'`, []);
+		hasSuggestions(String.raw`'\''`, []);
+		hasSuggestions("'string", []);
+	});
+	it('comment', () => {
+		hasSuggestions('// comment\n', {
+			range: [0, 10],
+			text: '',
+			desc: 'Remove comment',
+		});
+		hasSuggestions('// comment\r', {
+			range: [0, 10],
+			text: '',
+			desc: 'Remove comment',
+		});
+		hasSuggestions('// comment', {
+			range: [0, 10],
+			text: '',
+			desc: 'Remove comment',
+		});
+		hasSuggestions('/*\ncomment\n*/\n', {
+			range: [0, 13],
+			text: ' ',
+			desc: 'Remove comment',
+		});
+		hasSuggestions('/*\ncomment', {
+			range: [0, 10],
+			text: '',
+			desc: 'Remove comment',
+		});
+		hasSuggestions('0 // comment\n', {
+			range: [2, 12],
+			text: '',
+			desc: 'Remove comment',
+		});
+		hasSuggestions('0 // comment\r', {
+			range: [2, 12],
+			text: '',
+			desc: 'Remove comment',
+		});
+		hasSuggestions('0 // comment', {
+			range: [2, 12],
+			text: '',
+			desc: 'Remove comment',
+		});
+		hasSuggestions('0\n/*\ncomment\n*/\n', {
+			range: [2, 15],
+			text: ' ',
+			desc: 'Remove comment',
+		});
+		hasSuggestions('0\n/*\ncomment', {
+			range: [2, 12],
+			text: '',
+			desc: 'Remove comment',
+		});
 	});
 });

@@ -24,12 +24,11 @@
 	},
 	"scripts": {
 		"prepublishOnly": "npm run build",
-		"build": "tsc && npm run size && eslint --no-inline-config --no-config-lookup -c eslint.dist.js dist/*.js",
+		"build": "tsc && eslint --no-inline-config --no-config-lookup -c eslint.dist.js dist/*.js",
 		"lint:ts": "tsc --noEmit && tsc -p test/tsconfig.json --noEmit && oxlint && eslint --cache .",
 		"lint": "npm run lint:ts",
 		"migrate": "oxlint-migrate",
-		"test": "rm -rf test/dist/; tsc -p test/tsconfig.json && testUtil test/dist/*.test.js",
-		"size": "esbuild --minify dist/json_parse.js | mySize /dev/stdin 1"
+		"test": "rm -rf test/dist/; tsc -p test/tsconfig.json && testUtil test/dist/*.test.js"
 	},
 	"peerDependencies": {
 		"culori": "^4.0.0"
@@ -40,13 +39,11 @@
 		}
 	},
 	"devDependencies": {
-		"@bhsd/browser": "^2.4.0",
 		"@bhsd/code-standard": "^5.2.1",
 		"@bhsd/test-util": "^3.4.0",
 		"@oxlint/migrate": "^1.95.0",
 		"@types/culori": "^4.0.1",
 		"culori": "^4.0.2",
-		"esbuild": "^0.28.2",
 		"eslint": "^10.16.0",
 		"oxlint": "^1.95.0",
 		"typescript": "^6.0.3"
